@@ -1,0 +1,48 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  payments:
+    build: ./services/payments
+    environment:
+      # Flaky on purpose. Treat this like a third-party provider you don't control.
+      - FAILURE_RATE=0.3   # fraction of /charge calls that return 500
+      - SLOW_RATE=0.1      # fraction of /charge calls that hang for SLOW_SECONDS
+      - SLOW_SECONDS=5
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+  producer:
+    build: ./services/producer
+    environment:
+      - REDIS_URL=redis://redis:6379
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: ./services/worker
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - PAYMENTS_URL=http://payments:8001
+    depends_on:
+      redis:
+        condition: service_healthy
+      payments:
+        condition: service_started
+    # The worker handles SIGTERM: it stops reading new messages and lets the in-flight
+    # one ack before exiting. Give it room to drain on `compose restart`/`stop`.
+    stop_grace_period: 20s
+    restart: unless-stopped
